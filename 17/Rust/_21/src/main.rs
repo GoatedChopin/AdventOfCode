@@ -60,6 +60,7 @@ impl Canvas {
             rule.apply(&mut new_inner, coord);
         }
         self.inner = new_inner;
+        self.size = self.inner.len();
     }
 }
 
@@ -141,13 +142,9 @@ impl TryFrom<&str> for Rule {
             .map(|line| line.chars().map(|c| if c == '.' { 0 } else { 1 }).collect())
             .collect();
 
-        let Some(Some(&input_size)) = input.iter().map(|v| v.iter().max()).max() else {
-            return Err("Empty rule");
-        };
+        let input_size = input.len();
 
-        let Some(Some(&output_size)) = output.iter().map(|v| v.iter().max()).max() else {
-            return Err("Empty rule");
-        };
+        let output_size = output.len();
 
         Ok(Self {
             input_size,
@@ -175,6 +172,14 @@ fn part_one(canvas: Canvas, rules: &[Rule]) -> usize {
     let mut canvas = canvas;
     for _ in 0..5 {
         for rule in rules {
+            println!("{}", canvas.size % rule.input_size);
+            if canvas.size % rule.input_size != 0 {
+                continue;
+            }
+            for row in canvas.inner.iter() {
+                println!("{:?}", row);
+            }
+            println!();
             canvas.apply_rule(rule);
         }
     }
@@ -185,4 +190,16 @@ fn main() {
     let input = Canvas::try_from(".#.\n..#\n###").expect("Canvas must parse");
     let rules = read_input("input.txt").expect("Input file must exist");
     println!("Part one: {}", part_one(input, &rules));
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_rule_matching() {
+        let canvas = Canvas::try_from(".#.\n..#\n###").expect("Canvas must parse");
+        let rule = Rule::try_from(".#/.. => ##./#../...").expect("Rule must parse");
+        assert!(canvas.matches((0, 0), &rule));
+    }
 }
