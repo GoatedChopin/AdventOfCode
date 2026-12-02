@@ -1,4 +1,4 @@
-use itertools::{Itertools, Permutations};
+use itertools::Itertools;
 use std::{collections::HashMap, fs};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
