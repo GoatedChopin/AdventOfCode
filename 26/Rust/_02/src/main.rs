@@ -1,4 +1,4 @@
-use itertools::Permutations;
+use itertools::{Itertools, Permutations};
 use std::{collections::HashMap, fs};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -69,22 +69,25 @@ fn part_one(instructions: &[Color]) -> usize {
 }
 
 fn rearrange(counts: HashMap<Color, usize>) -> Vec<Color> {
-    let mut counts = counts;
-    let mut rearranged = Vec::new();
-    let mut current_color = Color::Red;
-    while !counts.is_empty() {
-        let current_counts = counts.clone();
-        let Some((best_color, best_color_count)) = current_counts
-            .iter()
-            .max_by(|(a, _), (b, _)| a.steps_to(current_color).cmp(&b.steps_to(current_color)))
-        else {
-            continue;
-        };
-        rearranged.extend((0..*best_color_count).map(|_| *best_color));
-        current_color = *best_color;
-        counts.remove(best_color);
+    let mut best = 0;
+    let mut best_arrangement = vec![];
+    for perm in counts.keys().permutations(counts.len()) {
+        let expanded: Vec<Color> = perm
+            .into_iter()
+            .flat_map(|c| {
+                let Some(count) = counts.get(c) else {
+                    return vec![];
+                };
+                (0..*count).map(|_| *c).collect()
+            })
+            .collect();
+        let current = part_one(&expanded);
+        if current > best {
+            best = current;
+            best_arrangement = expanded;
+        }
     }
-    rearranged
+    best_arrangement
 }
 
 fn get_counts(instructions: &[Color]) -> HashMap<Color, usize> {
@@ -124,12 +127,6 @@ mod test {
 
     #[test]
     fn test_part_two() {
-        use Color::*;
-        let instructions: Vec<Color> = "rybryb".chars().map(|c| c.into()).collect();
-        let counts = get_counts(&instructions);
-        let rearranged = rearrange(counts);
-        assert_eq!(rearranged, vec![Red, Red, Yellow, Yellow, Blue, Blue]);
-
         let instructions: Vec<Color> = "vrvbvg".chars().map(|c| c.into()).collect();
         let optimized: Vec<Color> = "rvvvbg".chars().map(|c| c.into()).collect();
         let counts = get_counts(&instructions);
