@@ -1,5 +1,7 @@
-use regex::Regex;
-use std::{collections::HashSet, fs};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+};
 
 struct Barcode {
     inner: String,
@@ -11,11 +13,27 @@ impl Barcode {
     }
 
     fn is_repeat(&self, pattern: &str) -> bool {
+        let mut wildcards: HashMap<usize, char> = pattern
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| if c == '?' { Some((i, '?')) } else { None })
+            .collect();
         for i in (0..self.inner.len()).step_by(pattern.len()) {
             let Some(slice) = self.inner.get(i..i + pattern.len()) else {
                 continue;
             };
-            for (pchar, schar) in pattern.chars().zip(slice.chars()) {
+            for (pchar, (char_index, schar)) in pattern.chars().zip(slice.chars().enumerate()) {
+                if pchar == '?' {
+                    let Some(wildcard_char) = wildcards.get(&char_index) else {
+                        return false;
+                    };
+                    if *wildcard_char == '?' {
+                        wildcards.insert(char_index, schar);
+                        continue;
+                    } else if *wildcard_char != schar {
+                        return false;
+                    }
+                }
                 if schar == '?' {
                     continue;
                 }
@@ -27,6 +45,11 @@ impl Barcode {
         return true;
     }
 
+    /*
+     *
+     * abc?efg
+     * a?cabcadc
+     */
     fn minimum_instructions(&self) -> String {
         let chars: HashSet<char> = self
             .inner
@@ -37,18 +60,15 @@ impl Barcode {
         if chars.len() <= 1 {
             return "a".to_string();
         }
-        let mut wildcards = vec![];
-        let mut instructions = "".to_owned();
-        for (i, c) in self.inner.char_indices() {
-            if self.is_repeat(&instructions) {
-                return instructions;
+        for i in 1..=self.inner.len() {
+            let Some(slice) = self.inner.get(0..i) else {
+                return self.inner.clone();
+            };
+            if self.is_repeat(slice) {
+                return slice.to_string();
             }
-            if c == '?' {
-                wildcards.push(i);
-            }
-            instructions += &c.to_string();
         }
-        instructions
+        return self.inner.clone();
     }
 }
 
@@ -61,11 +81,15 @@ fn read_input(path: &str) -> Vec<Barcode> {
 }
 
 fn part_one(barcodes: &Vec<Barcode>) -> usize {
-    0
+    barcodes
+        .iter()
+        .map(|barcode| barcode.minimum_instructions().len())
+        .sum()
 }
 
 fn main() {
-    println!("Hello, world!");
+    let barcodes = read_input("input.txt");
+    println!("Part one: {}", part_one(&barcodes));
 }
 
 #[cfg(test)]
