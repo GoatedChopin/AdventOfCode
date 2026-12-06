@@ -92,10 +92,11 @@ impl Barcode {
             return out;
         }
         for i in 1..=self.inner.len() {
-            let Some(slice) = self.inner.get(0..i) else {
-                return self.inner.clone();
-            };
-            if let Some(pattern) = self.is_repeat(slice) {
+            // let Some(slice) = self.inner.get(0..i) else {
+            //     return self.inner.clone();
+            // };
+            let slice = "?".repeat(i);
+            if let Some(pattern) = self.is_repeat(&slice) {
                 return pattern;
             }
         }
