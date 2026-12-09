@@ -1,6 +1,31 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    const ALL: [Direction; 4] = [
+        Direction::Up,
+        Direction::Right,
+        Direction::Down,
+        Direction::Left,
+    ];
+    fn move_coord(&self, coord: (usize, usize)) -> (usize, usize) {
+        use Direction::*;
+        match self {
+            Up => (coord.0.saturating_sub(1), coord.1),
+            Down => (coord.0 + 1, coord.1),
+            Left => (coord.0, coord.1.saturating_sub(1)),
+            Right => (coord.0, coord.1 + 1),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Graph {
     inner: HashMap<usize, HashSet<usize>>,
@@ -106,51 +131,153 @@ impl Graph {
         false
     }
 
-    fn walk(
-        &self,
-        coord: (usize, usize),
-        node: usize,
-        matrix: &mut Vec<Vec<Option<usize>>>,
-        visited: &mut HashSet<usize>,
-    ) -> bool {
-        matrix[coord.0][coord.1] = Some(node);
-        visited.insert(node);
-        if visited.len() == matrix.len() * matrix.len() {
-            return true;
+    fn fill_matrix(&self, matrix: &mut Vec<Vec<Option<usize>>>) {
+        let size = matrix.len();
+        let center = self.center();
+        let center_coord = (size / 2, size / 2);
+        Graph::render(matrix);
+        println!();
+        matrix[center_coord.0][center_coord.1] = Some(center);
+        if matrix.len() == 1 {
+            return;
         }
-        if self.violated(coord, node, matrix) {
-            matrix[coord.0][coord.1] = None;
-            visited.remove(&node);
-            return false;
-        }
-        let neighbor_coords: Vec<(usize, usize)> = neighbors(coord)
-            .into_iter()
-            .filter(|n| Graph::point_exists(*n, matrix))
-            .filter(|(row, col)| matrix[*row][*col].is_none())
-            .collect();
-        for neighbor in neighbor_coords {
-            if let Some(connections) = self.inner.get(&node) {
-                for neighbor_value in connections.iter() {
-                    if visited.contains(neighbor_value) {
-                        continue;
-                    }
-                    if self.walk(neighbor, *neighbor_value, matrix, visited) {
-                        return true;
-                    }
+        let Some(neighbor_values) = self.inner.get(&center) else {
+            return;
+        };
+        let mut initial_order = Vec::new();
+        for a in neighbor_values {
+            if initial_order.is_empty() {
+                initial_order.push(*a);
+            }
+            for b in neighbor_values {
+                if *a == *b {
+                    continue;
+                }
+                if initial_order.contains(a) && initial_order.contains(b) {
+                    continue;
+                }
+                let shared_neighbors = self
+                    .inner
+                    .get(a)
+                    .unwrap_or(&HashSet::new())
+                    .intersection(self.inner.get(b).unwrap_or(&HashSet::new()))
+                    .count();
+                if shared_neighbors <= 1 {
+                    continue;
+                }
+                if !initial_order.contains(a) {
+                    initial_order.push(*a);
+                }
+                if !initial_order.contains(b) {
+                    initial_order.push(*b);
                 }
             }
         }
-        matrix[coord.0][coord.1] = None;
-        visited.remove(&node);
-        false
+        for (coord, value) in Direction::ALL
+            .into_iter()
+            .map(|delta| delta.move_coord(center_coord))
+            .zip(initial_order.into_iter())
+        {
+            matrix[coord.0][coord.1] = Some(value);
+        }
+
+        Graph::render(matrix);
+        while let Some(to_fill) = self.points_to_fill(matrix) {
+            println!("\n{:?}", to_fill);
+            for coord in to_fill {
+                if matrix[coord.0][coord.1].is_some() {
+                    continue;
+                }
+                let Some(expected_value) = self.expected_value(coord, matrix) else {
+                    continue;
+                };
+                matrix[coord.0][coord.1] = Some(expected_value);
+            }
+            Graph::render(matrix);
+        }
     }
 
-    fn fill_matrix(&self, matrix: &mut Vec<Vec<Option<usize>>>) {
-        let Some((corner_node, _)) = self.inner.iter().find(|(_, value)| value.len() == 2) else {
-            return;
+    fn expected_value(
+        &self,
+        coord: (usize, usize),
+        matrix: &Vec<Vec<Option<usize>>>,
+    ) -> Option<usize> {
+        let current_neighbor_nodes: HashSet<usize> = neighbors(coord)
+            .into_iter()
+            .filter_map(|neighbor| {
+                matrix
+                    .get(neighbor.0)
+                    .unwrap_or(&Vec::new())
+                    .get(neighbor.1)
+                    .map(|&opt| opt)
+                    .unwrap_or(None)
+            })
+            .collect();
+        println!(
+            "Node neighbors for {:?}: {:?}",
+            coord, current_neighbor_nodes
+        );
+        if current_neighbor_nodes.len() < 2 {
+            return None;
+        }
+        let Some(matching_node) = self.inner.iter().find_map(|(key, value)| {
+            let bad_neighbors = current_neighbor_nodes.difference(value).count();
+            if bad_neighbors == 0 {
+                println!("Node {} perfectly matches", key);
+                return Some(key);
+            }
+            return None;
+        }) else {
+            return None;
         };
+        Some(*matching_node)
+    }
 
-        self.walk((0, 0), *corner_node, matrix, &mut HashSet::new());
+    fn points_to_fill(&self, matrix: &mut Vec<Vec<Option<usize>>>) -> Option<Vec<(usize, usize)>> {
+        let mut out = Vec::new();
+        let mut visited = HashMap::new();
+        let mut none_coords = HashSet::new();
+        for (r, row) in matrix.iter().enumerate() {
+            for (c, opt) in row.iter().enumerate() {
+                if let Some(val) = opt {
+                    visited.insert(*val, (r, c));
+                } else {
+                    none_coords.insert((r, c));
+                }
+            }
+        }
+        let visited_set: HashSet<usize> = visited.iter().map(|(k, _)| *k).collect();
+
+        // Get all points that are None with at least 2 neighbors that are Some.
+        for coord in none_coords.into_iter() {
+            let neighbors = self.adjacent_nodes(coord, matrix);
+            if neighbors.len() >= 2 {
+                out.push(coord);
+            }
+        }
+
+        // Get all points that are Some with only 1 unvisited neighbor.
+        for (node, coord) in visited.into_iter() {
+            if let Some(connections) = self.inner.get(&node) {
+                let disjoint = connections.difference(&visited_set).count();
+                if disjoint > 1 {
+                    continue;
+                }
+                let adjacent_none_coordinates: Vec<(usize, usize)> = neighbors(coord)
+                    .into_iter()
+                    .filter(|c| Graph::point_exists(*c, matrix) && matrix[c.0][c.1].is_none())
+                    .collect();
+                if adjacent_none_coordinates.len() > 1 {
+                    continue;
+                }
+                out.extend(adjacent_none_coordinates);
+            }
+        }
+
+        match out.len() == 0 {
+            true => None,
+            false => Some(out),
+        }
     }
 
     fn matrix(&self) -> Vec<Vec<Option<usize>>> {
@@ -258,9 +385,6 @@ fn part_two(
     target: usize,
 ) -> (usize, usize) {
     let mut matrix = graph.matrix();
-    while matrix.iter().any(|row| row.iter().any(|v| v.is_none())) {
-        matrix = graph.matrix();
-    }
 
     for _ in 0..4 {
         if !orientations.iter().all(|(node, coord)| {
