@@ -135,9 +135,11 @@ impl Graph {
         let size = matrix.len();
         let center = self.center();
         let center_coord = (size / 2, size / 2);
-        Graph::render(matrix);
-        println!();
+        // Graph::render(matrix);
+        // println!();
+        let mut visited = HashSet::new();
         matrix[center_coord.0][center_coord.1] = Some(center);
+        visited.insert(center);
         if matrix.len() == 1 {
             return;
         }
@@ -165,12 +167,17 @@ impl Graph {
                 if shared_neighbors <= 1 {
                     continue;
                 }
+                // println!(
+                //     "{} is adjacent to {} because they share {} neighbors",
+                //     a, b, shared_neighbors
+                // );
                 if !initial_order.contains(a) {
                     initial_order.push(*a);
                 }
                 if !initial_order.contains(b) {
                     initial_order.push(*b);
                 }
+                break;
             }
         }
         for (coord, value) in Direction::ALL
@@ -179,21 +186,42 @@ impl Graph {
             .zip(initial_order.into_iter())
         {
             matrix[coord.0][coord.1] = Some(value);
+            visited.insert(value);
         }
 
-        Graph::render(matrix);
+        // Graph::render(matrix);
+        let mut unproductive_rounds = 0;
         while let Some(to_fill) = self.points_to_fill(matrix) {
-            println!("\n{:?}", to_fill);
+            let mut filled = 0;
             for coord in to_fill {
                 if matrix[coord.0][coord.1].is_some() {
                     continue;
                 }
-                let Some(expected_value) = self.expected_value(coord, matrix) else {
+                let Some(expected_value) = self.expected_value(coord, matrix, &visited) else {
                     continue;
                 };
                 matrix[coord.0][coord.1] = Some(expected_value);
+                visited.insert(expected_value);
+                filled += 1;
             }
-            Graph::render(matrix);
+            if filled == 0 {
+                unproductive_rounds += 1;
+            }
+            if unproductive_rounds == 100 {
+                println!("Stagnated at {} nodes", visited.len());
+                Graph::render(matrix);
+                let points_to_fill = self.points_to_fill(matrix);
+                println!("Points to fill: {:?}", points_to_fill);
+                for coord in points_to_fill.unwrap() {
+                    println!(
+                        "{:?} -> {:?}",
+                        coord,
+                        self.expected_value(coord, matrix, &visited)
+                    );
+                }
+                println!("Valid neighbors for {} -> {:?}", 105, self.inner.get(&105));
+                panic!();
+            }
         }
     }
 
@@ -201,16 +229,15 @@ impl Graph {
         &self,
         coord: (usize, usize),
         matrix: &Vec<Vec<Option<usize>>>,
+        visited: &HashSet<usize>,
     ) -> Option<usize> {
-        let current_neighbor_nodes: HashSet<usize> = neighbors(coord)
+        let current_neighbor_nodes: HashSet<(usize, (usize, usize))> = neighbors(coord)
             .into_iter()
             .filter_map(|neighbor| {
-                matrix
-                    .get(neighbor.0)
-                    .unwrap_or(&Vec::new())
-                    .get(neighbor.1)
-                    .map(|&opt| opt)
-                    .unwrap_or(None)
+                let Some(node) = Graph::get_node(neighbor, matrix) else {
+                    return None;
+                };
+                Some((node, neighbor))
             })
             .collect();
         println!(
@@ -220,7 +247,38 @@ impl Graph {
         if current_neighbor_nodes.len() < 2 {
             return None;
         }
+        // If any of the neighbor nodes currently only have 1 option left, that's our node.
+        if let Some(only_remaining_option) =
+            current_neighbor_nodes
+                .iter()
+                .find_map(|(neighbor_node, neighbor_coord)| {
+                    let Some(valid_neighbor_adjacencies) = self.inner.get(neighbor_node) else {
+                        return None;
+                    };
+                    let current_neighbor_adjacencies: HashSet<usize> = neighbors(*neighbor_coord)
+                        .into_iter()
+                        .filter_map(|c| Graph::get_node(c, matrix))
+                        .collect();
+                    let remaining_options: Vec<usize> = valid_neighbor_adjacencies
+                        .difference(&current_neighbor_adjacencies)
+                        .map(|&u| u)
+                        .collect();
+                    if remaining_options.len() != 1 {
+                        return None;
+                    }
+                    Some(remaining_options[0])
+                })
+        {
+            return Some(only_remaining_option);
+        }
         let Some(matching_node) = self.inner.iter().find_map(|(key, value)| {
+            if *key == 105 {
+                println!("DEBUG 105: {:?}", value);
+            }
+            if visited.contains(key) {
+                println!("Can't visit neighbor {}, already visited", key);
+                return None;
+            }
             let bad_neighbors = current_neighbor_nodes.difference(value).count();
             if bad_neighbors == 0 {
                 println!("Node {} perfectly matches", key);
