@@ -116,6 +116,24 @@ impl Graph {
         }
     }
 
+    fn orientation_offsets(
+        matrix: &Vec<Vec<Option<usize>>>,
+        orientations: &Vec<(usize, (usize, usize))>,
+    ) -> Option<HashSet<(isize, isize)>> {
+        let mut out = HashSet::new();
+        for (node, expected_offset) in orientations {
+            let Some(actual_coord) = Graph::get_coord(*node, matrix) else {
+                return None;
+            };
+            let offset = (
+                actual_coord.0 as isize - expected_offset.0 as isize,
+                actual_coord.1 as isize - expected_offset.1 as isize,
+            );
+            out.insert(offset);
+        }
+        Some(out)
+    }
+
     fn violated(
         &self,
         coord: (usize, usize),
@@ -244,51 +262,36 @@ impl Graph {
             "Node neighbors for {:?}: {:?}",
             coord, current_neighbor_nodes
         );
-        if current_neighbor_nodes.len() < 2 {
-            return None;
-        }
-        // If any of the neighbor nodes currently only have 1 option left, that's our node.
-        if let Some(only_remaining_option) =
-            current_neighbor_nodes
-                .iter()
-                .find_map(|(neighbor_node, neighbor_coord)| {
-                    let Some(valid_neighbor_adjacencies) = self.inner.get(neighbor_node) else {
-                        return None;
-                    };
-                    let current_neighbor_adjacencies: HashSet<usize> = neighbors(*neighbor_coord)
-                        .into_iter()
-                        .filter_map(|c| Graph::get_node(c, matrix))
-                        .collect();
-                    let remaining_options: Vec<usize> = valid_neighbor_adjacencies
-                        .difference(&current_neighbor_adjacencies)
+        let all_possible_values: HashSet<usize> = current_neighbor_nodes
+            .iter()
+            .filter_map(|(neighbor_node, neighbor_coord)| self.inner.get(neighbor_node).clone())
+            .filter_map(|hash_set| {
+                Some(
+                    hash_set
+                        .difference(visited)
                         .map(|&u| u)
-                        .collect();
-                    if remaining_options.len() != 1 {
-                        return None;
-                    }
-                    Some(remaining_options[0])
-                })
-        {
-            return Some(only_remaining_option);
+                        .collect::<HashSet<usize>>(),
+                )
+            })
+            .fold(None, |acc, hash_set| {
+                let Some(acc_hash) = acc else {
+                    return Some(hash_set);
+                };
+                Some(
+                    acc_hash
+                        .intersection(&hash_set)
+                        .map(|&u| u)
+                        .collect::<HashSet<usize>>(),
+                )
+            })?;
+        println!(
+            "POSSIBLE VALUES FOR {:?} -> {:?}",
+            coord, all_possible_values
+        );
+        if all_possible_values.len() != 1 {
+            return None;
         }
-        let Some(matching_node) = self.inner.iter().find_map(|(key, value)| {
-            if *key == 105 {
-                println!("DEBUG 105: {:?}", value);
-            }
-            if visited.contains(key) {
-                println!("Can't visit neighbor {}, already visited", key);
-                return None;
-            }
-            let bad_neighbors = current_neighbor_nodes.difference(value).count();
-            if bad_neighbors == 0 {
-                println!("Node {} perfectly matches", key);
-                return Some(key);
-            }
-            return None;
-        }) else {
-            return None;
-        };
-        Some(*matching_node)
+        all_possible_values.into_iter().next()
     }
 
     fn points_to_fill(&self, matrix: &mut Vec<Vec<Option<usize>>>) -> Option<Vec<(usize, usize)>> {
@@ -441,63 +444,60 @@ fn part_two(
     graph: Graph,
     orientations: Vec<(usize, (usize, usize))>,
     target: usize,
-) -> (usize, usize) {
+) -> (isize, isize) {
     let mut matrix = graph.matrix();
 
     for _ in 0..4 {
-        if !orientations.iter().all(|(node, coord)| {
-            if let Some(current_value) = Graph::get_node(*coord, &matrix) {
-                if current_value == *node {
-                    return true;
-                }
-            }
-            return false;
-        }) {
+        if Graph::orientation_offsets(&matrix, &orientations)
+            .unwrap_or(HashSet::new())
+            .len()
+            != 1
+        {
             matrix = Graph::rotate(&matrix);
         } else {
             break;
         }
     }
 
-    if !orientations.iter().all(|(node, coord)| {
-        if let Some(current_value) = Graph::get_node(*coord, &matrix) {
-            if current_value == *node {
-                return true;
-            }
-        }
-        return false;
-    }) {
+    if Graph::orientation_offsets(&matrix, &orientations)
+        .unwrap_or(HashSet::new())
+        .len()
+        != 1
+    {
         matrix = Graph::flip(&matrix);
     }
 
     for _ in 0..4 {
-        if !orientations.iter().all(|(node, coord)| {
-            if let Some(current_value) = Graph::get_node(*coord, &matrix) {
-                if current_value == *node {
-                    return true;
-                }
-            }
-            return false;
-        }) {
+        if Graph::orientation_offsets(&matrix, &orientations)
+            .unwrap_or(HashSet::new())
+            .len()
+            != 1
+        {
             matrix = Graph::rotate(&matrix);
         } else {
             break;
         }
     }
 
-    if orientations.iter().any(|(node, coord)| {
-        if let Some(current_value) = Graph::get_node(*coord, &matrix) {
-            if current_value != *node {
-                return true; // Not oriented correctly
-            }
-        }
-        return false;
-    }) {
+    if Graph::orientation_offsets(&matrix, &orientations)
+        .unwrap_or(HashSet::new())
+        .len()
+        != 1
+    {
         panic!("Could not satisfy orientations");
     }
 
+    let orientation_offset = Graph::orientation_offsets(&matrix, &orientations)
+        .expect("Orientation must exist")
+        .into_iter()
+        .next()
+        .expect("Orientation must exist");
+
     if let Some(coord) = Graph::get_coord(target, &matrix) {
-        return coord;
+        return (
+            coord.0 as isize - orientation_offset.0,
+            coord.1 as isize - orientation_offset.1,
+        );
     }
     panic!("Could not find node");
 }
@@ -534,7 +534,7 @@ mod test {
         let graph = read_input("test.txt");
         let matrix = graph.matrix();
         assert_eq!(matrix.len(), 3);
-        let coord = part_two(graph, vec![(2, (0, 2))], 3);
+        let coord = part_two(graph, vec![(2, (0, 2)), (7, (0, 0)), (3, (2, 0))], 3);
         assert_eq!(coord, (2, 0));
     }
 }
