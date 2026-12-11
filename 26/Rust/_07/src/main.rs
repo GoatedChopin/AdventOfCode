@@ -1,11 +1,24 @@
+use itertools::Itertools;
 use std::collections::HashMap;
 use std::fs;
-use std::ops::{Add, Div};
+use std::ops::{Add, Div, Sub};
 
-#[derive(Clone, Copy, Debug)]
+use plotters::prelude::*;
+
+const OUT_FILE_NAME: &'static str = "chart.png";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct Coord {
     x: isize,
     y: isize,
+}
+
+impl Coord {
+    fn slope(&self) -> f64 {
+        let fx = self.x as f64;
+        let fy = self.y as f64;
+        fy / fx
+    }
 }
 
 impl Add for Coord {
@@ -14,6 +27,16 @@ impl Add for Coord {
         Self {
             x: self.x + other.x,
             y: self.y + other.y,
+        }
+    }
+}
+
+impl Sub for Coord {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
         }
     }
 }
@@ -154,54 +177,107 @@ fn part_two(constraints: HashMap<String, Constraint>) -> String {
         })
         .collect();
 
-    let Some((midpoint_x, _, _)) = coordinates
-        .iter()
-        .map(|(name, coord)| {
-            let mut lesser_x: isize = 0;
-            let mut greater_x: isize = 0;
-            for (other_name, other_coord) in coordinates.iter() {
-                if name == other_name {
-                    continue;
-                }
-                if other_coord.x < coord.x {
-                    lesser_x += 1;
-                } else if other_coord.x > coord.x {
-                    greater_x += 1;
-                }
-            }
-            (name, lesser_x, greater_x)
-        })
-        .min_by(|(_, alx, agx), (_, blx, bgx)| alx.abs_diff(*agx).cmp(&blx.abs_diff(*bgx)))
-    else {
-        panic!("No points to compare")
-    };
-
-    let Some((midpoint_y, _, _)) = coordinates
-        .iter()
-        .map(|(name, coord)| {
-            let mut lesser_y: isize = 0;
-            let mut greater_y: isize = 0;
-            for (other_name, other_coord) in coordinates.iter() {
-                if name == other_name {
-                    continue;
-                }
-                if other_coord.y < coord.y {
-                    lesser_y += 1;
-                } else if other_coord.y > coord.y {
-                    greater_y += 1;
-                }
-            }
-            (name, lesser_y, greater_y)
-        })
-        .min_by(|(_, aly, agy), (_, bly, bgy)| (aly.abs_diff(*agy)).cmp(&bly.abs_diff(*bgy)))
-    else {
-        panic!("No points to compare")
-    };
-
-    if midpoint_x == midpoint_y {
-        return midpoint_x.clone();
+    let mut slopes = HashMap::new();
+    let mut slope_coords = HashMap::new();
+    for combo in coordinates.iter().combinations(2) {
+        let (_, left_coord) = combo[0];
+        let (_, right_coord) = combo[1];
+        let xlower = if left_coord.x < right_coord.x {
+            left_coord
+        } else {
+            right_coord
+        };
+        if left_coord.y == right_coord.y || left_coord.x == right_coord.x {
+            continue;
+        }
+        let xhigher = if left_coord.x < right_coord.x {
+            right_coord
+        } else {
+            left_coord
+        };
+        let slope = *xhigher - *xlower;
+        if let Some(count) = slopes.get_mut(&slope) {
+            *count += 1;
+        } else {
+            slopes.insert(slope, 1);
+            slope_coords.insert(slope, xlower);
+        }
     }
-    println!("{} or {}", midpoint_x, midpoint_y);
+
+    let mut ordered_slopes = slopes
+        .into_iter()
+        .sorted_by(|(aslope, acount), (bslope, bcount)| bcount.cmp(acount));
+    let (most_common_slope, _) = ordered_slopes.next().expect("Must be two slopes");
+    let (second_most_common_slope, _) = ordered_slopes.next().expect("Must be two slopes");
+
+    let most_common_coord = slope_coords
+        .get(&most_common_slope)
+        .expect("Must be two slopes");
+    let second_most_common_coord = slope_coords
+        .get(&second_most_common_slope)
+        .expect("Must be two slopes");
+
+    println!(
+        "Most common slope {:?}, Most common point {:?}\n Other slope {:?}, Other point {:?}",
+        most_common_slope, most_common_coord, second_most_common_slope, second_most_common_coord
+    );
+
+    // let coord_diff = (**most_common_coord - **second_most_common_coord);
+    // let intercept_x = (coord.diff.)
+    //     / (second_most_common_slope.slope() - most_common_slope.slope());
+    // let intercept_y = intercept_x * most_common_slope - most_common_coord;
+
+    // y = ((y_delta/x_delta) * x - (point_on_line)
+    // y = ((y_delta/x_delta) * x - (point_on_line)
+    // ((y_delta/x_delta) * x - (point_on_line) = ((y_delta/x_delta) * x - (point_on_line)
+
+    let min_x = coordinates
+        .iter()
+        .min_by(|(_, a), (_, b)| a.x.cmp(&b.x))
+        .expect("Coordinate must exist")
+        .1
+        .x;
+
+    let min_y = coordinates
+        .iter()
+        .min_by(|(_, a), (_, b)| a.y.cmp(&b.y))
+        .expect("Coordinate must exist")
+        .1
+        .y;
+
+    let max_x = coordinates
+        .iter()
+        .max_by(|(_, a), (_, b)| a.x.cmp(&b.x))
+        .expect("Coordinate must exist")
+        .1
+        .x;
+
+    let max_y = coordinates
+        .iter()
+        .max_by(|(_, a), (_, b)| a.y.cmp(&b.y))
+        .expect("Coordinate must exist")
+        .1
+        .y;
+
+    let root = BitMapBackend::new(OUT_FILE_NAME, (max_x as u32, max_y as u32)).into_drawing_area();
+    root.fill(&WHITE);
+    // let areas = root.split_by_breakpoints([944], [80]);
+    let mut scatter_ctx = ChartBuilder::on(&root)
+        .x_label_area_size(40)
+        .y_label_area_size(40)
+        .build_cartesian_2d(min_x..max_x, min_y..max_y)
+        .expect("Chart must build");
+
+    scatter_ctx
+        .draw_series(
+            coordinates
+                .iter()
+                .map(|(name, coord)| Circle::new((coord.x, coord.y), 2, GREEN.filled())),
+        )
+        .expect("Unable to draw series");
+
+    root.present().expect("Unable to write to chart file");
+
     return "Uh Oh".to_string();
 }
 
