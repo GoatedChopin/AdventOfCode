@@ -7,11 +7,6 @@ struct Matrix {
 }
 
 impl Matrix {
-    fn swap(&mut self, a: usize, b: usize) {
-        self.inner.swap(a, b);
-    }
-
-    /// For each unknown column, the row its pivot landed in (None = not pinned down).
     fn gaussian_elimination(&mut self, unknowns: usize) -> Vec<Option<usize>> {
         let rows = self.inner.len();
         let cols = self.inner[0].len();
@@ -56,14 +51,6 @@ impl Matrix {
 struct Coord {
     x: isize,
     y: isize,
-}
-
-impl Coord {
-    fn slope(&self) -> f64 {
-        let fx = self.x as f64;
-        let fy = self.y as f64;
-        fy / fx
-    }
 }
 
 impl Add for Coord {
@@ -159,13 +146,6 @@ impl Constraint {
         };
         members
     }
-
-    fn fixed_position(&self) -> Option<Coord> {
-        match self {
-            Constraint::Fixed(position) => Some(*position),
-            _ => None,
-        }
-    }
 }
 
 impl From<&str> for Constraint {
@@ -254,95 +234,6 @@ fn resolve(name: &str, constraints: &HashMap<String, Constraint>) -> Option<Coor
 
 fn part_one(constraints: HashMap<String, Constraint>) -> Coord {
     resolve("SHOVEL", &constraints).expect("No solution found for part one")
-}
-
-fn all_constraints_for(
-    name: &str,
-    members: &Vec<(String, Constraint, HashSet<String>)>,
-) -> Vec<(String, Constraint, HashSet<String>, usize)> {
-    let mut relevant = Vec::new();
-    let mut found = 0;
-    let mut visited = HashSet::new();
-    let mut relevant_names = HashSet::from([name.to_owned()]);
-    let mut iterations = 0;
-    loop {
-        for (i, (constraint_name, constraint, constraint_members)) in members.iter().enumerate() {
-            if visited.contains(&i) {
-                continue;
-            }
-            if constraint_members.intersection(&relevant_names).count() == 0 {
-                continue;
-            }
-
-            relevant.push((
-                constraint_name.clone(),
-                constraint.clone(),
-                constraint_members.clone(),
-                iterations,
-            ));
-            relevant_names.extend(constraint_members.iter().map(|s| s.clone()));
-            visited.insert(i);
-            found += 1;
-        }
-        if found == 0 {
-            break;
-        }
-        found = 0;
-        iterations += 1;
-    }
-    relevant
-}
-
-fn resolve_simple_positions(inputs: &mut Inputs) {
-    let mut should_continue = true;
-    let mut iterations = 0;
-    while should_continue && iterations < 1000 {
-        should_continue = false;
-        for (name, constraint, members) in inputs.members.iter() {
-            if members.iter().all(|member| {
-                if let Some(known_constraint) = inputs.constraint_map.get(member) {
-                    if known_constraint.fixed_position().is_some() {
-                        return true;
-                    }
-                    return false;
-                }
-                false
-            }) {
-                continue;
-            }
-
-            if let Some(position) = constraint.fixed_position() {
-                inputs
-                    .constraint_map
-                    .insert(name.clone(), Constraint::Fixed(position));
-                continue;
-            }
-            for member in members {
-                if let Some(known_constraint) = inputs.constraint_map.get(member) {
-                    if let Some(position) = known_constraint.fixed_position() {
-                        inputs
-                            .constraint_map
-                            .insert(name.clone(), Constraint::Fixed(position));
-                        continue;
-                    }
-                }
-                if let Some(position) = resolve(member, &inputs.constraint_map) {
-                    inputs
-                        .constraint_map
-                        .insert(member.clone(), Constraint::Fixed(position));
-                    should_continue = true;
-                }
-            }
-            let Some(position) = resolve(name, &inputs.constraint_map) else {
-                continue;
-            };
-            inputs
-                .constraint_map
-                .insert(name.clone(), Constraint::Fixed(position));
-            should_continue = true;
-        }
-        iterations += 1;
-    }
 }
 
 fn part_two(inputs: Inputs) -> Coord {
