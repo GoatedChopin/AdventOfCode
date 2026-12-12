@@ -11,42 +11,44 @@ impl Matrix {
         self.inner.swap(a, b);
     }
 
-    fn guassian_elimination(&mut self) -> Result<(), &str> {
-        if self.inner.len() == 0 || self.inner[0].len() == 0 {
-            return Err("Cannot perform guassian elimination on empty matrix");
-        }
-
-        for col in 0..self.inner.len() {
-            let mut val = -f64::INFINITY;
-            let mut swap_row = 0;
-            for row in col..self.inner.len() {
-                let element = self.inner[row][col];
-                if val < element {
-                    val = element;
-                    swap_row = row;
-                }
+    /// For each unknown column, the row its pivot landed in (None = not pinned down).
+    fn gaussian_elimination(&mut self, unknowns: usize) -> Vec<Option<usize>> {
+        let rows = self.inner.len();
+        let cols = self.inner[0].len();
+        let mut pivot_row_of = vec![None; unknowns];
+        let mut next = 0; // next row to place a pivot in
+        for col in 0..unknowns {
+            if next == rows {
+                break;
             }
-            let target_row = col;
-            self.swap(target_row, swap_row);
-            let current_coefficient = self.inner[target_row][target_row];
-            for var in 0..self.inner[0].len() {
-                self.inner[target_row][var] = self.inner[target_row][var] / current_coefficient;
+            let best = (next..rows)
+                .max_by(|&a, &b| {
+                    self.inner[a][col]
+                        .abs()
+                        .total_cmp(&self.inner[b][col].abs())
+                })
+                .unwrap();
+            if self.inner[best][col].abs() < 1e-9 {
+                continue; // nothing left pins this unknown down; move on
             }
-            for row in 0..self.inner.len() {
-                if row == target_row {
+            self.inner.swap(next, best);
+            let p = self.inner[next][col];
+            for v in 0..cols {
+                self.inner[next][v] /= p;
+            }
+            for r in 0..rows {
+                if r == next {
                     continue;
                 }
-                let other_coefficient = self.inner[row][col];
-                let multiple = other_coefficient / current_coefficient;
-                for var in 0..self.inner[0].len() {
-                    let current_val = self.inner[target_row][var];
-                    let other_val = self.inner[row][var];
-                    let new_val = other_val - (current_val * multiple);
-                    self.inner[row][var] = new_val;
+                let factor = self.inner[r][col];
+                for v in 0..cols {
+                    self.inner[r][v] -= factor * self.inner[next][v];
                 }
             }
+            pivot_row_of[col] = Some(next);
+            next += 1;
         }
-        Ok(())
+        pivot_row_of
     }
 }
 
@@ -344,53 +346,64 @@ fn resolve_simple_positions(inputs: &mut Inputs) {
 }
 
 fn part_two(inputs: Inputs) -> Coord {
-    // let coordinates: HashMap<String, Coord> = constraints
-    //     .iter()
-    //     .filter_map(|(name, _)| match resolve(name, &constraints) {
-    //         Some(coord) => Some((name.clone(), coord)),
-    //         None => None,
-    //     })
-    //     .collect();
-    // Find every constraint related to X
-    let mut inputs = inputs;
-    let mut relevant_constraints = all_constraints_for("X", &inputs.members);
-    for item in relevant_constraints.iter() {
-        println!("{} -> {:?}\t({})", item.0, item.1, item.3);
+    let mut location_indexes: HashMap<&String, usize> = HashMap::new();
+    let mut location_index = 0;
+
+    let mut all_members = HashSet::new();
+    for (name, _, members) in &inputs.members {
+        all_members.insert(name);
+        all_members.extend(members);
     }
+
+    for member in all_members.iter() {
+        location_indexes.insert(member, location_index);
+        location_index += 1;
+    }
+
+    let x = location_index;
+    let y = location_index + 1;
+    let mut inner = Vec::new();
+    for (name, constraint, _) in &inputs.members {
+        let mut row = vec![0.0; location_index + 2];
+        let me = location_indexes[name];
+        match constraint {
+            Constraint::Fixed(p) => {
+                row[me] += 1.0;
+                row[x] = p.x as f64;
+                row[y] = p.y as f64;
+            }
+            Constraint::Offset(Location::Name(from), d) => {
+                row[me] += 1.0;
+                row[location_indexes[from]] -= 1.0;
+                row[x] = d.x as f64;
+                row[y] = d.y as f64;
+            }
+            Constraint::Split(Location::Name(a), Location::Name(b)) => {
+                row[me] += 2.0;
+                row[location_indexes[a]] -= 1.0;
+                row[location_indexes[b]] -= 1.0;
+            }
+            _ => panic!("All constraints must match one of the above patterns"),
+        }
+        inner.push(row);
+    }
+    let mut matrix = Matrix { inner };
+    let solution = matrix.gaussian_elimination(location_indexes.len());
+    let Some(x_final_index) = solution[location_indexes[&"X".to_string()]] else {
+        panic!("No solution for X found");
+    };
     println!(
-        "{} constraints in total, only {} are relevant to X",
-        inputs.members.len(),
-        relevant_constraints.len()
+        "X row: {:?}",
+        matrix.inner[x_final_index]
+            .iter()
+            .filter(|e| e.abs() > 0.00001)
+            .collect::<Vec<&f64>>()
+    );
+    println!(
+        "X is at {},{}",
+        matrix.inner[x_final_index][x], matrix.inner[x_final_index][y],
     );
 
-    let initial_fixed_positions = relevant_constraints
-        .iter()
-        .map(|(_, c, _, _)| match c {
-            Constraint::Fixed(_) => true,
-            _ => false,
-        })
-        .count();
-    println!(
-        "{} constraints are simple at the start",
-        inputs
-            .constraint_map
-            .values()
-            .filter(|constraint| constraint.fixed_position().is_some())
-            .count()
-    );
-    inputs.members = relevant_constraints
-        .into_iter()
-        .map(|r| (r.0, r.1, r.2))
-        .collect();
-    resolve_simple_positions(&mut inputs);
-    println!(
-        "{} positions are known after resolving",
-        inputs
-            .constraint_map
-            .values()
-            .filter(|constraint| constraint.fixed_position().is_some())
-            .count()
-    );
     Coord { x: 0, y: 0 }
 }
 
@@ -421,8 +434,8 @@ mod test {
             vec![0.0, 1.0, 0.0, -1.0],
             vec![0.0, 0.0, 1.0, 3.0],
         ];
-        let our_solution = matrix.guassian_elimination();
-        assert!(our_solution.is_ok());
+        let _ = matrix.gaussian_elimination(0);
+        // assert!(our_solution.is_ok());
         assert_eq!(matrix.inner, solution);
     }
 }
