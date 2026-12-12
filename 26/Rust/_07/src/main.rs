@@ -1,11 +1,54 @@
-use itertools::Itertools;
 use std::collections::HashMap;
 use std::fs;
 use std::ops::{Add, Div, Sub};
 
-use plotters::prelude::*;
+struct Matrix {
+    inner: Vec<Vec<f64>>,
+}
 
-const OUT_FILE_NAME: &'static str = "chart.png";
+impl Matrix {
+    fn swap(&mut self, a: usize, b: usize) {
+        self.inner.swap(a, b);
+    }
+
+    fn guassian_elimination(&mut self) -> Result<(), &str> {
+        if self.inner.len() == 0 || self.inner[0].len() == 0 {
+            return Err("Cannot perform guassian elimination on empty matrix");
+        }
+
+        for col in 0..self.inner.len() {
+            let mut val = -f64::INFINITY;
+            let mut swap_row = 0;
+            for row in col..self.inner.len() {
+                let element = self.inner[row][col];
+                if val < element {
+                    val = element;
+                    swap_row = row;
+                }
+            }
+            let target_row = col;
+            self.swap(target_row, swap_row);
+            let current_coefficient = self.inner[target_row][target_row];
+            for var in 0..self.inner[0].len() {
+                self.inner[target_row][var] = self.inner[target_row][var] / current_coefficient;
+            }
+            for row in 0..self.inner.len() {
+                if row == target_row {
+                    continue;
+                }
+                let other_coefficient = self.inner[row][col];
+                let multiple = other_coefficient / current_coefficient;
+                for var in 0..self.inner[0].len() {
+                    let current_val = self.inner[target_row][var];
+                    let other_val = self.inner[row][var];
+                    let new_val = other_val - (current_val * multiple);
+                    self.inner[row][var] = new_val;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct Coord {
@@ -70,7 +113,7 @@ impl From<&str> for Coord {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Location {
     Exact(Coord),
     Name(String),
@@ -85,7 +128,7 @@ impl From<&str> for Location {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Constraint {
     Fixed(Coord),
     Offset(Location, Coord),
@@ -164,11 +207,87 @@ fn resolve(name: &str, constraints: &HashMap<String, Constraint>) -> Option<Coor
     }
 }
 
+fn search(
+    target: &str,
+    name: &str,
+    constraints: &HashMap<String, Constraint>,
+    path: Vec<(String, Constraint)>,
+) -> Option<Vec<(String, Constraint)>> {
+    use Constraint::*;
+    // println!("Visiting {}, depth {}", name, path.len());
+    if name == target {
+        return Some(path);
+    }
+    let Some(constraint) = constraints.get(name) else {
+        return None;
+    };
+    let out = Vec::from([(name.to_string(), constraint.clone())]);
+
+    match constraint {
+        Fixed(_) => None,
+        Offset(from, offset) => match from {
+            Location::Exact(_) => None,
+            Location::Name(from_name) => search(target, from_name, constraints, out),
+        },
+        Split(left, right) => {
+            let left_opt = match left {
+                Location::Exact(_) => None,
+                Location::Name(left_name) => search(target, left_name, constraints, out),
+            };
+            if left_opt.is_some() {
+                return left_opt;
+            }
+            let right_opt = match right {
+                Location::Exact(_) => None,
+                Location::Name(right_name) => search(target, right_name, constraints, path),
+            };
+            if right_opt.is_some() {
+                return right_opt;
+            }
+            None
+        }
+    }
+}
+
+fn lineage(name: &str, constraints: &HashMap<String, Constraint>) -> Vec<String> {
+    use Constraint::*;
+    println!("name: {}", name);
+    let Some(constraint) = constraints.get(name) else {
+        return vec![];
+    };
+    println!("Constraint: {:?}", constraint);
+    let mut out = Vec::from([name.to_string()]);
+
+    let descendants = match constraint {
+        Fixed(_) => vec![],
+        Offset(from, _) => match from {
+            Location::Exact(_) => vec![],
+            Location::Name(from_name) => lineage(from_name, constraints),
+        },
+        Split(left, right) => {
+            let mut left_descendants = match left {
+                Location::Exact(_) => {
+                    vec![]
+                }
+                Location::Name(left_name) => lineage(left_name, constraints),
+            };
+            let right_descendants = match right {
+                Location::Exact(_) => vec![],
+                Location::Name(right_name) => lineage(right_name, constraints),
+            };
+            left_descendants.extend(right_descendants);
+            left_descendants
+        }
+    };
+    out.extend(descendants);
+    return out;
+}
+
 fn part_one(constraints: HashMap<String, Constraint>) -> Coord {
     resolve("SHOVEL", &constraints).expect("No solution found for part one")
 }
 
-fn part_two(constraints: HashMap<String, Constraint>) -> String {
+fn part_two(constraints: HashMap<String, Constraint>) -> Coord {
     let coordinates: HashMap<String, Coord> = constraints
         .iter()
         .filter_map(|(name, _)| match resolve(name, &constraints) {
@@ -177,112 +296,45 @@ fn part_two(constraints: HashMap<String, Constraint>) -> String {
         })
         .collect();
 
-    let mut slopes = HashMap::new();
-    let mut slope_coords = HashMap::new();
-    for combo in coordinates.iter().combinations(2) {
-        let (_, left_coord) = combo[0];
-        let (_, right_coord) = combo[1];
-        let xlower = if left_coord.x < right_coord.x {
-            left_coord
-        } else {
-            right_coord
-        };
-        if left_coord.y == right_coord.y || left_coord.x == right_coord.x {
+    for location in constraints.keys() {
+        let Some(path) = search("X", location, &constraints, vec![]) else {
             continue;
-        }
-        let xhigher = if left_coord.x < right_coord.x {
-            right_coord
-        } else {
-            left_coord
         };
-        let slope = *xhigher - *xlower;
-        if let Some(count) = slopes.get_mut(&slope) {
-            *count += 1;
-        } else {
-            slopes.insert(slope, 1);
-            slope_coords.insert(slope, xlower);
-        }
+        println!("{:?}", path);
     }
 
-    let mut ordered_slopes = slopes
-        .into_iter()
-        .sorted_by(|(aslope, acount), (bslope, bcount)| bcount.cmp(acount));
-    let (most_common_slope, _) = ordered_slopes.next().expect("Must be two slopes");
-    let (second_most_common_slope, _) = ordered_slopes.next().expect("Must be two slopes");
-
-    let most_common_coord = slope_coords
-        .get(&most_common_slope)
-        .expect("Must be two slopes");
-    let second_most_common_coord = slope_coords
-        .get(&second_most_common_slope)
-        .expect("Must be two slopes");
-
-    println!(
-        "Most common slope {:?}, Most common point {:?}\n Other slope {:?}, Other point {:?}",
-        most_common_slope, most_common_coord, second_most_common_slope, second_most_common_coord
-    );
-
-    // let coord_diff = (**most_common_coord - **second_most_common_coord);
-    // let intercept_x = (coord.diff.)
-    //     / (second_most_common_slope.slope() - most_common_slope.slope());
-    // let intercept_y = intercept_x * most_common_slope - most_common_coord;
-
-    // y = ((y_delta/x_delta) * x - (point_on_line)
-    // y = ((y_delta/x_delta) * x - (point_on_line)
-    // ((y_delta/x_delta) * x - (point_on_line) = ((y_delta/x_delta) * x - (point_on_line)
-
-    let min_x = coordinates
-        .iter()
-        .min_by(|(_, a), (_, b)| a.x.cmp(&b.x))
-        .expect("Coordinate must exist")
-        .1
-        .x;
-
-    let min_y = coordinates
-        .iter()
-        .min_by(|(_, a), (_, b)| a.y.cmp(&b.y))
-        .expect("Coordinate must exist")
-        .1
-        .y;
-
-    let max_x = coordinates
-        .iter()
-        .max_by(|(_, a), (_, b)| a.x.cmp(&b.x))
-        .expect("Coordinate must exist")
-        .1
-        .x;
-
-    let max_y = coordinates
-        .iter()
-        .max_by(|(_, a), (_, b)| a.y.cmp(&b.y))
-        .expect("Coordinate must exist")
-        .1
-        .y;
-
-    let root = BitMapBackend::new(OUT_FILE_NAME, (max_x as u32, max_y as u32)).into_drawing_area();
-    root.fill(&WHITE);
-    // let areas = root.split_by_breakpoints([944], [80]);
-    let mut scatter_ctx = ChartBuilder::on(&root)
-        .x_label_area_size(40)
-        .y_label_area_size(40)
-        .build_cartesian_2d(min_x..max_x, min_y..max_y)
-        .expect("Chart must build");
-
-    scatter_ctx
-        .draw_series(
-            coordinates
-                .iter()
-                .map(|(name, coord)| Circle::new((coord.x, coord.y), 2, GREEN.filled())),
-        )
-        .expect("Unable to draw series");
-
-    root.present().expect("Unable to write to chart file");
-
-    return "Uh Oh".to_string();
+    let Some(x_coord) = resolve("X", &constraints) else {
+        panic!()
+    };
+    x_coord
 }
 
 fn main() {
     let constraints = read_input("input.txt");
     println!("Part one: {:?}", part_one(constraints.clone()));
     println!("Part two: {:?}", part_two(constraints));
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_guassian_elimination() {
+        let mut matrix = Matrix {
+            inner: vec![
+                vec![1.0, 1.0, 2.0, 1.0],
+                vec![0.0, 1.0, 1.0, 2.0],
+                vec![0.0, 0.0, 1.0, 3.0],
+            ],
+        };
+        let solution = vec![
+            vec![1.0, 0.0, 0.0, -4.0],
+            vec![0.0, 1.0, 0.0, -1.0],
+            vec![0.0, 0.0, 1.0, 3.0],
+        ];
+        let our_solution = matrix.guassian_elimination();
+        assert!(our_solution.is_ok());
+        assert_eq!(matrix.inner, solution);
+    }
 }
