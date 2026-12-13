@@ -25,40 +25,47 @@ impl PasswordGenerator {
             .to_string()
     }
 
-    fn find_repeat(&self) -> String {
-        let mut sub_generator = self.clone();
-        sub_generator.start = 1;
-        sub_generator.length = 1_000_000;
-        let total_state = sub_generator.generate();
-        let mut minimum_repeat = None;
-        for slice_length in 1..total_state.len() {
-            if slice_length % 10000 == 0 {
-                println!("Trying {}", slice_length);
-            }
-            let Some(slice) = total_state.get(0..slice_length) else {
-                continue;
-            };
-            if is_repeat(&total_state, slice) {
-                minimum_repeat = Some(slice);
-                break;
-            }
+    fn windows(&self) -> Vec<usize> {
+        let mut steps = 1;
+        let mut size = self.seed.len();
+        let mut windows = Vec::from([self.seed.len()]);
+        while size < self.start + self.length {
+            size += steps;
+            windows.push(windows[windows.len() - 1] + steps);
+            steps += 1;
         }
-        println!("{:?}", minimum_repeat);
-        "".to_string()
-        // Do some integer arithmetic iteratively using step ++ algorithm from before,
-        // but instead of growing the string, we'll just pretend we grew the string using
-        // wraparound integer math
+        windows
     }
-}
 
-fn is_repeat(large: &str, small: &str) -> bool {
-    let pattern_chars: Vec<char> = small.chars().collect();
-    for (i, c) in large.char_indices() {
-        if c != pattern_chars[i % pattern_chars.len()] {
-            return false;
+    fn character_for(&self, index: usize, windows: &Vec<usize>) -> char {
+        if index < self.seed.len() {
+            return self
+                .seed
+                .char_indices()
+                .find(|(i, _)| *i == index)
+                .map(|(_, c)| c)
+                .expect("Char must exist");
         }
+
+        let mut window_index = windows.len() - 1;
+        while windows[window_index] > index {
+            window_index -= 1;
+        }
+
+        let relative_index = (window_index + 1)
+            .saturating_sub(index - windows[window_index])
+            .saturating_sub(1);
+        let previous_index = window_index + relative_index;
+
+        self.character_for(previous_index, windows)
     }
-    return true;
+
+    fn derive(&self) -> String {
+        let windows = self.windows();
+        (self.start..self.start + self.length)
+            .map(|i| self.character_for(i, &windows))
+            .collect()
+    }
 }
 
 fn read_input(path: &str) -> PasswordGenerator {
@@ -88,14 +95,13 @@ fn part_one(generator: PasswordGenerator) -> String {
 }
 
 fn part_two(generator: PasswordGenerator) -> String {
-    let password = generator.find_repeat();
-    password
+    generator.derive()
 }
 
 fn main() {
-    let generator = read_input("input.txt");
+    let mut generator = read_input("input.txt");
     println!("Part one: {}", part_one(generator.clone()));
-    // generator.start += 100_000_000_000_000;
+    generator.start += 100_000_000_000_000 - 1;
     println!("Part two: {}", part_two(generator));
 }
 
@@ -113,36 +119,18 @@ mod test {
     #[test]
     fn test_part_two() {
         let mut generator = read_input("test.txt");
-        for i in 1..100 {
-            generator.start = i;
-            let password = generator.generate();
-            for (i, c) in password.char_indices() {
-                print!(
-                    "{}",
-                    generator
-                        .seed
-                        .chars()
-                        .enumerate()
-                        .find(|(_, c)| password
-                            .get(i..password.len())
-                            .unwrap()
-                            .starts_with(&c.to_string()))
-                        .map(|(i, _)| i)
-                        .unwrap()
-                );
-            }
-            println!(
-                "\tinput: {} output: {}",
-                generator
-                    .seed
-                    .chars()
-                    .enumerate()
-                    .find(|(_, c)| password.starts_with(&c.to_string()))
-                    .map(|(i, _)| i)
-                    .unwrap(),
-                i
-            );
-        }
-        assert!(false);
+        generator.start += 100_000_000_000_000 - 1;
+        let windows = generator.windows();
+
+        let indexes: Vec<usize> = (0..71).collect();
+        let full_password: String = indexes
+            .iter()
+            .map(|i| generator.character_for(*i, &windows))
+            .collect();
+        assert_eq!(
+            full_password,
+            "abcdeacbedccaedebcaecdebcaaccdebcdeaccdebbedeaccdeacbedeaccdceacbedeacc"
+        );
+        assert_eq!(part_two(generator), "edebcaac");
     }
 }
