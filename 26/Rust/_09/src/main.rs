@@ -602,9 +602,7 @@ fn read_input(path: &str) -> Mainboard {
 
 fn part_one(mainboard: Mainboard) -> usize {
     let mut mainboard = mainboard;
-    println!("Before:\n{}", mainboard);
     let _ = mainboard.collapse();
-    println!("After:\n{}", mainboard);
     mainboard.cost()
 }
 
@@ -617,7 +615,6 @@ fn part_two(mainboard: Mainboard) -> usize {
         println!("\n{}\n", mainboard);
         panic!("{}", message);
     }
-    println!("\n{}\n", mainboard);
     mainboard.cost()
 }
 
