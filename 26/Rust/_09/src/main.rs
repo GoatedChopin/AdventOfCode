@@ -3,6 +3,33 @@ use std::{
     fmt, fs,
 };
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    const ALL: [Direction; 4] = [
+        Direction::Up,
+        Direction::Down,
+        Direction::Left,
+        Direction::Right,
+    ];
+
+    fn opposite(&self) -> Direction {
+        use Direction::*;
+        match self {
+            Up => Down,
+            Down => Up,
+            Left => Right,
+            Right => Left,
+        }
+    }
+}
+
 fn relative_coordinate(row: usize, col: usize, index: usize) -> (usize, usize) {
     match index % 4 {
         0 => (row.saturating_sub(1), col),
@@ -127,7 +154,7 @@ impl Ports {
     }
 
     fn update(&mut self, neighbors: [Option<Ports>; 4]) -> Result<bool, &'static str> {
-        if self.valid_shapes().is_empty() {
+        if self.count_open() < 2 {
             return Err("No valid shapes");
         }
 
@@ -352,7 +379,66 @@ impl Mainboard {
         }
     }
 
+    fn has_bad_loop(&self) -> bool {
+        let mut visited = HashSet::new();
+        for (r, row) in self.grid.iter().enumerate() {
+            for (c, val) in row.iter().enumerate() {
+                if val.count_open() != 2 || visited.contains(&(r, c)) {
+                    continue;
+                }
+                let start = (r, c);
+                visited.insert(start);
+                let mut queue: Vec<((usize, usize), Option<Direction>)> =
+                    Vec::from([(start, None)]);
+                while let Some(((row, col), current_direction)) = queue.pop() {
+                    let ports = self.grid[row][col];
+                    let n = self.neighbors(row, col);
+                    for ((i, neighbor), relevant_port) in n.into_iter().enumerate().zip([
+                        ports.up,
+                        ports.down,
+                        ports.left,
+                        ports.right,
+                    ]) {
+                        if !relevant_port {
+                            continue;
+                        }
+                        let new_direction = Direction::ALL[i];
+                        if Some(new_direction.opposite()) == current_direction {
+                            continue;
+                        }
+                        let Some(neighbor_ports) = neighbor else {
+                            return false;
+                        };
+                        let matching_port = match i {
+                            0 => neighbor_ports.down,
+                            1 => neighbor_ports.up,
+                            2 => neighbor_ports.right,
+                            3 => neighbor_ports.left,
+                            _ => neighbor_ports.down,
+                        };
+                        if !matching_port {
+                            return false;
+                        }
+                        if neighbor_ports.count_open() != 2 {
+                            continue;
+                        }
+                        let new_coord = relative_coordinate(row, col, i);
+                        if visited.contains(&new_coord) {
+                            return true;
+                        }
+                        visited.insert(new_coord);
+                        queue.push((new_coord, Some(new_direction)));
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn is_one_loop(&self) -> bool {
+        if !self.grid.iter().flatten().all(|p| p.is_constrained()) {
+            return false;
+        }
         let mut visited = HashSet::from([(0, 0)]);
         let mut queue = Vec::from([(0, 0)]);
         while !queue.is_empty() {
@@ -370,7 +456,7 @@ impl Mainboard {
                     continue;
                 }
                 let Some(neighbor_ports) = neighbor else {
-                    continue;
+                    return false;
                 };
                 let matching_port = match i {
                     0 => neighbor_ports.down,
@@ -380,7 +466,7 @@ impl Mainboard {
                     _ => neighbor_ports.down,
                 };
                 if !matching_port {
-                    continue;
+                    return false;
                 }
                 let new_coord = relative_coordinate(row, col, i);
                 if visited.contains(&new_coord) {
@@ -411,13 +497,7 @@ impl Mainboard {
         let mut changed_ports = Vec::new();
         while progress {
             progress = false;
-            let mut neighbors = HashMap::new();
-            for (r, row) in self.grid.iter().enumerate() {
-                for (c, _) in row.iter().enumerate() {
-                    // Up, Down, Left, Right
-                    neighbors.insert((r, c), self.neighbors(r, c));
-                }
-            }
+            let snapshot = self.clone();
             // First, correct the neighbors and ports of each coordinate on the grid
             for (r, row) in self.grid.iter_mut().enumerate() {
                 for (c, ports) in row.iter_mut().enumerate() {
@@ -425,11 +505,9 @@ impl Mainboard {
                         continue;
                     }
                     // Up, Down, Left, Right
-                    let Some(cell_neighbors) = neighbors.get(&(r, c)) else {
-                        continue;
-                    };
+                    let cell_neighbors = snapshot.neighbors(r, c);
                     let original = ports.clone();
-                    if let Ok(p) = ports.update(*cell_neighbors) {
+                    if let Ok(p) = ports.update(cell_neighbors) {
                         if p {
                             changed_ports.push((r, c, original));
                             progress = true;
@@ -449,6 +527,9 @@ impl Mainboard {
         if self.is_one_loop() {
             return Ok(true);
         }
+        if self.has_bad_loop() {
+            return Err("Bad loop");
+        }
         Ok(false)
     }
 
@@ -459,43 +540,38 @@ impl Mainboard {
         // ...then you've solved it.
         let rows = self.grid.len();
         let cols = self.grid[0].len();
-        let mut neighbors = HashMap::new();
-        for (r, row) in self.grid.iter().enumerate() {
-            for (c, _) in row.iter().enumerate() {
-                // Up, Down, Left, Right
-                neighbors.insert((r, c), self.neighbors(r, c));
-            }
-        }
         for r in 0..rows {
             for c in 0..cols {
                 let ports = self.grid[r][c];
                 if ports.is_constrained() {
                     continue;
                 }
-                let original = ports.clone();
                 let valid_shapes = ports.valid_shapes();
                 if valid_shapes.is_empty() {
                     return Err("No valid shapes at point");
                 }
                 for valid_shape in valid_shapes {
-                    // 1. Perform the change
-                    // 2. Check if we can collapse or solve
-                    // 3. If not, undo the change
+                    let saved = self.grid.clone();
                     self.grid[r][c] = valid_shape;
-                    if let Ok(is_finished) = self.collapse() {
-                        if is_finished {
-                            return Ok(());
+                    match self.collapse() {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {
+                            if self.solve().is_ok() {
+                                return Ok(());
+                            }
                         }
+                        Err(_) => {}
                     }
-                    if self.solve().is_ok() {
-                        return Ok(());
-                    }
-                    self.grid[r][c] = original;
+                    self.grid = saved;
                 }
+                return Err("No shape fits this cell");
             }
         }
         if self.is_one_loop() {
             return Ok(());
+        }
+        if self.has_bad_loop() {
+            return Err("Bad loop");
         }
         Err("No solution found")
     }
@@ -527,14 +603,16 @@ fn read_input(path: &str) -> Mainboard {
 fn part_one(mainboard: Mainboard) -> usize {
     let mut mainboard = mainboard;
     println!("Before:\n{}", mainboard);
-    mainboard.collapse();
+    let _ = mainboard.collapse();
     println!("After:\n{}", mainboard);
     mainboard.cost()
 }
 
 fn part_two(mainboard: Mainboard) -> usize {
     let mut mainboard = mainboard;
-    mainboard.collapse();
+    if mainboard.collapse().is_err() {
+        panic!("Unsolvable input on part 2");
+    }
     if let Err(message) = mainboard.solve() {
         println!("\n{}\n", mainboard);
         panic!("{}", message);
