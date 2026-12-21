@@ -118,6 +118,138 @@ impl TryFrom<&str> for Instruction {
     }
 }
 
+struct Range {
+    lower: Option<isize>,
+    upper: Option<isize>,
+    count: usize,
+}
+
+impl Range {
+    fn new(lower: Option<isize>, upper: Option<isize>) -> Self {
+        Self {
+            lower,
+            upper,
+            count: 1,
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        if self.lower.is_none() && other.lower.is_none() {
+            return true;
+        }
+        if self.upper.is_none() && other.upper.is_none() {
+            return true;
+        }
+
+        match (self.upper, other.lower) {
+            (Some(up), Some(low)) => {
+                if low >= up {
+                    return true;
+                }
+            }
+            (_, _) => {}
+        }
+
+        match (self.lower, other.upper) {
+            (Some(low), Some(up)) => {
+                if low >= up {
+                    return true;
+                }
+            }
+            (_, _) => {}
+        }
+
+        false
+    }
+
+    fn merge(self, other: Range) -> Vec<Range> {
+        if !self.overlaps(&other) {
+            return Vec::from([self, other]);
+        }
+        if self == other {
+            return Vec::from([Range {
+                lower: self.lower,
+                upper: self.upper,
+                count: self.count + other.count + 1,
+            }]);
+        }
+
+        let mut out = Vec::new();
+        match (self.lower, other.lower) {
+            (None, _) => {
+                out.push(self);
+                out.push(other);
+            }
+            (_, None) => {
+                out.push(other);
+                out.push(self);
+            }
+            (Some(l1), Some(l2)) => {
+                if l1 < l2 {
+                    out.push(self);
+                    out.push(other);
+                } else {
+                    out.push(other);
+                    out.push(self);
+                }
+            }
+        }
+
+        // true, true, true,
+        // true, true, false,
+        // true, false, true,
+        // true, false, false,
+        // false, true, true,
+        // false, true, false,
+        // false, false, true
+        // false, false, false
+
+        match (out[0].upper, out[1].lower, out[1].upper) {
+            (None, Some(l2), None) => {
+                // (-inf, inf, count 1) and (10, inf, count 1)
+                // convert to
+                // (-inf, 9, count 1) and (10, inf, count 2)
+                out[0].upper = Some(l2 - 1);
+                out[1].count += out[0].count;
+            }
+            (None, Some(l2), Some(u2)) => {
+                // (-inf, inf, count 1) and (10, inf, count 1)
+                // convert to
+                // (-inf, 9, count 1) and (10, inf, count 2)
+                out[0].upper = Some(l2 - 1);
+                out[1].count += out[0].count;
+                out.push(Range {
+                    lower: Some(u2 + 1),
+                    upper: None,
+                    count: out[0].count,
+                })
+            }
+            (Some(u1), Some(l2), None) => {
+                // (-inf, 10, count 1) and (0, inf, count 1)
+                // convert to
+                // (-inf, -1, count 1) and (0, 10, count 1) and (11, inf, count 1)
+                out[0].upper = Some(l2 - 1);
+                out[1].lower = Some(u1 + 1);
+                out.push(Range {
+                    lower: Some(l2 + 1),
+                    upper: Some(u1),
+                    count: out[0].count + out[1].count,
+                })
+            }
+        }
+
+        out
+    }
+}
+
+impl PartialEq for Range {
+    fn eq(&self, other: &Self) -> bool {
+        self.lower == other.lower && self.upper == other.upper
+    }
+}
+
+impl Eq for Range {}
+
 fn read_input(path: &str) -> Vec<Instruction> {
     let s = fs::read_to_string(path).expect("Input file must exist");
     s.trim()
