@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fs;
 
 #[derive(Clone, Copy, Debug)]
@@ -37,41 +36,46 @@ impl Instruction {
         }
 
         match self.operation {
-            Operation::PlusEquals(val) => acc + val,
-            Operation::MinusInverted(val) => val - acc,
+            Operation::PlusEquals(val) => acc.saturating_add(val),
+            Operation::MinusInverted(val) => val.saturating_sub(acc),
         }
     }
 
-    fn reverse(&self, target: isize) -> Vec<isize> {
-        // 50 = x + 2 if x < 49
-        // x = 48 (if we undo the operation, does the previous value satisfy the condition)
-        // x = 50 (condition does not hold for the target value, so skipping it would work)
+    fn ranges(&self, low: isize, high: isize, count: usize) -> Vec<(isize, isize, usize)> {
+        let original = (low, high, count);
+        let move_range = |a: isize, b: isize| {
+            let (x, y) = (self.execute(a), self.execute(b));
+            (x.min(y), x.max(y), count)
+        };
         let Some(condition) = self.condition else {
-            return match self.operation {
-                Operation::PlusEquals(val) => Vec::from([target - val]),
-                Operation::MinusInverted(val) => Vec::from([val - target]),
-            };
-        };
-        let mut matching_values = Vec::with_capacity(2);
-        let conditional_value = match self.operation {
-            Operation::PlusEquals(val) => target - val,
-            Operation::MinusInverted(val) => val - target,
+            return vec![move_range(low, high)];
         };
 
-        let condition_holds = |x: isize| match condition {
-            Condition::GreaterThan(val) => x > val,
-            Condition::LessThan(val) => x < val,
-        };
-
-        if !condition_holds(target) {
-            matching_values.push(target);
+        let mut out = Vec::new();
+        match condition {
+            Condition::GreaterThan(val) => {
+                if high <= val {
+                    return vec![original];
+                }
+                if low > val {
+                    return vec![move_range(low, high)];
+                }
+                out.push((low, val, count));
+                out.push(move_range(val + 1, high));
+            }
+            Condition::LessThan(val) => {
+                if low >= val {
+                    return Vec::from([original]);
+                }
+                if high < val {
+                    return vec![move_range(low, high)];
+                }
+                out.push(move_range(low, val - 1));
+                out.push((val, high, count));
+            }
         }
 
-        if condition_holds(conditional_value) {
-            matching_values.push(conditional_value);
-        }
-
-        return matching_values;
+        out
     }
 }
 
@@ -118,137 +122,35 @@ impl TryFrom<&str> for Instruction {
     }
 }
 
-struct Range {
-    lower: Option<isize>,
-    upper: Option<isize>,
-    count: usize,
+fn merge_ranges(ranges: Vec<(isize, isize, usize)>) -> Vec<(isize, isize, usize)> {
+    let mut cuts: Vec<isize> = ranges
+        .iter()
+        .flat_map(|(low, high, _)| [*low, high.saturating_add(1)])
+        .collect();
+
+    // (0, 5, c1) and (3, 8, c2) and (8, 10, c3)
+    // 0, 6, 3, 9, 8, 11
+    // sort
+    // 0, 3, 6, 8, 9, 11
+    // (0, 2, c1), (3, 5, c1 + c2), (6, 7, c2), (8, 8, c2 + c3), (9, 10, c3)
+
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let (start, end) = (w[0], w[1].saturating_sub(1));
+        let count = ranges
+            .iter()
+            .filter(|(low, high, _)| *low <= start && *high >= end)
+            .map(|(_, _, count)| count)
+            .sum();
+        if count > 0 {
+            out.push((start, end, count));
+        }
+    }
+    out
 }
-
-impl Range {
-    fn new(lower: Option<isize>, upper: Option<isize>) -> Self {
-        Self {
-            lower,
-            upper,
-            count: 1,
-        }
-    }
-
-    fn overlaps(&self, other: &Self) -> bool {
-        if self.lower.is_none() && other.lower.is_none() {
-            return true;
-        }
-        if self.upper.is_none() && other.upper.is_none() {
-            return true;
-        }
-
-        match (self.upper, other.lower) {
-            (Some(up), Some(low)) => {
-                if low >= up {
-                    return true;
-                }
-            }
-            (_, _) => {}
-        }
-
-        match (self.lower, other.upper) {
-            (Some(low), Some(up)) => {
-                if low >= up {
-                    return true;
-                }
-            }
-            (_, _) => {}
-        }
-
-        false
-    }
-
-    fn merge(self, other: Range) -> Vec<Range> {
-        if !self.overlaps(&other) {
-            return Vec::from([self, other]);
-        }
-        if self == other {
-            return Vec::from([Range {
-                lower: self.lower,
-                upper: self.upper,
-                count: self.count + other.count + 1,
-            }]);
-        }
-
-        let mut out = Vec::new();
-        match (self.lower, other.lower) {
-            (None, _) => {
-                out.push(self);
-                out.push(other);
-            }
-            (_, None) => {
-                out.push(other);
-                out.push(self);
-            }
-            (Some(l1), Some(l2)) => {
-                if l1 < l2 {
-                    out.push(self);
-                    out.push(other);
-                } else {
-                    out.push(other);
-                    out.push(self);
-                }
-            }
-        }
-
-        // true, true, true,
-        // true, true, false,
-        // true, false, true,
-        // true, false, false,
-        // false, true, true,
-        // false, true, false,
-        // false, false, true
-        // false, false, false
-
-        match (out[0].upper, out[1].lower, out[1].upper) {
-            (None, Some(l2), None) => {
-                // (-inf, inf, count 1) and (10, inf, count 1)
-                // convert to
-                // (-inf, 9, count 1) and (10, inf, count 2)
-                out[0].upper = Some(l2 - 1);
-                out[1].count += out[0].count;
-            }
-            (None, Some(l2), Some(u2)) => {
-                // (-inf, inf, count 1) and (10, inf, count 1)
-                // convert to
-                // (-inf, 9, count 1) and (10, inf, count 2)
-                out[0].upper = Some(l2 - 1);
-                out[1].count += out[0].count;
-                out.push(Range {
-                    lower: Some(u2 + 1),
-                    upper: None,
-                    count: out[0].count,
-                })
-            }
-            (Some(u1), Some(l2), None) => {
-                // (-inf, 10, count 1) and (0, inf, count 1)
-                // convert to
-                // (-inf, -1, count 1) and (0, 10, count 1) and (11, inf, count 1)
-                out[0].upper = Some(l2 - 1);
-                out[1].lower = Some(u1 + 1);
-                out.push(Range {
-                    lower: Some(l2 + 1),
-                    upper: Some(u1),
-                    count: out[0].count + out[1].count,
-                })
-            }
-        }
-
-        out
-    }
-}
-
-impl PartialEq for Range {
-    fn eq(&self, other: &Self) -> bool {
-        self.lower == other.lower && self.upper == other.upper
-    }
-}
-
-impl Eq for Range {}
 
 fn read_input(path: &str) -> Vec<Instruction> {
     let s = fs::read_to_string(path).expect("Input file must exist");
@@ -267,20 +169,21 @@ fn part_one(index: isize, instructions: &[Instruction]) -> isize {
 }
 
 fn part_two(target: isize, instructions: &[Instruction]) -> usize {
-    let mut matching_values = HashSet::from([target]);
-    let num_instructions = instructions.len();
-    for (i, instruction) in instructions.iter().rev().enumerate() {
-        let new_values = matching_values
+    let mut ranges = Vec::from([(-(1 << 60), 1 << 60, 1)]);
+
+    for instruction in instructions {
+        let new_ranges = ranges
             .into_iter()
-            .flat_map(|v| instruction.reverse(v));
-        matching_values = HashSet::from_iter(new_values);
-        println!(
-            "Matching values: {}, instructions remaining: {}",
-            matching_values.len(),
-            num_instructions - i - 1
-        );
+            .flat_map(|r| instruction.ranges(r.0, r.1, r.2));
+        ranges = Vec::from_iter(new_ranges);
+        ranges = merge_ranges(ranges);
     }
-    matching_values.len()
+
+    let matching_range = ranges
+        .iter()
+        .find(|(low, high, _)| *low <= target && *high >= target)
+        .expect("No matching range");
+    matching_range.2
 }
 
 fn main() {
