@@ -1,18 +1,19 @@
+use std::collections::HashSet;
 use std::fs;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Operation {
     PlusEquals(isize),
     MinusInverted(isize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Condition {
     LessThan(isize),
     GreaterThan(isize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Instruction {
     operation: Operation,
     condition: Option<Condition>,
@@ -39,6 +40,38 @@ impl Instruction {
             Operation::PlusEquals(val) => acc + val,
             Operation::MinusInverted(val) => val - acc,
         }
+    }
+
+    fn reverse(&self, target: isize) -> Vec<isize> {
+        // 50 = x + 2 if x < 49
+        // x = 48 (if we undo the operation, does the previous value satisfy the condition)
+        // x = 50 (condition does not hold for the target value, so skipping it would work)
+        let Some(condition) = self.condition else {
+            return match self.operation {
+                Operation::PlusEquals(val) => Vec::from([target - val]),
+                Operation::MinusInverted(val) => Vec::from([val - target]),
+            };
+        };
+        let mut matching_values = Vec::with_capacity(2);
+        let conditional_value = match self.operation {
+            Operation::PlusEquals(val) => target - val,
+            Operation::MinusInverted(val) => val - target,
+        };
+
+        let condition_holds = |x: isize| match condition {
+            Condition::GreaterThan(val) => x > val,
+            Condition::LessThan(val) => x < val,
+        };
+
+        if !condition_holds(target) {
+            matching_values.push(target);
+        }
+
+        if condition_holds(conditional_value) {
+            matching_values.push(conditional_value);
+        }
+
+        return matching_values;
     }
 }
 
@@ -102,34 +135,20 @@ fn part_one(index: isize, instructions: &[Instruction]) -> isize {
 }
 
 fn part_two(target: isize, instructions: &[Instruction]) -> usize {
-    let mut num_matches = 0;
-    let mut slice_counter = 0;
-    for i in (0..isize::MAX) {
-        if i % 100_000 == 0 && i > 0 {
-            println!(
-                "Processed {} * 2 indexes, found {} matches, which is {} from the slice",
-                i, num_matches, slice_counter
-            );
-            slice_counter = 0;
-        }
-        let mut current = i;
-        for instruction in instructions {
-            current = instruction.execute(current);
-        }
-        if current == target {
-            num_matches += 1;
-            slice_counter += 1;
-        }
-        let mut current = -i;
-        for instruction in instructions {
-            current = instruction.execute(current);
-        }
-        if current == target {
-            num_matches += 1;
-            slice_counter += 1;
-        }
+    let mut matching_values = HashSet::from([target]);
+    let num_instructions = instructions.len();
+    for (i, instruction) in instructions.iter().rev().enumerate() {
+        let new_values = matching_values
+            .into_iter()
+            .flat_map(|v| instruction.reverse(v));
+        matching_values = HashSet::from_iter(new_values);
+        println!(
+            "Matching values: {}, instructions remaining: {}",
+            matching_values.len(),
+            num_instructions - i - 1
+        );
     }
-    num_matches
+    matching_values.len()
 }
 
 fn main() {
