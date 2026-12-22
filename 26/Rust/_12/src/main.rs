@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 
+#[derive(Clone, Copy)]
 enum Direction {
     Up,
     Down,
@@ -97,6 +98,22 @@ impl Cache {
     }
 }
 
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            range: Range {
+                lower_bound: Coordinate::new(1, 1),
+                upper_bound: Coordinate { row: 0, col: 0 },
+            },
+            room: Room {
+                identifier: '?',
+                mundane: Vec::new(),
+                recursive: Vec::new(),
+            },
+        }
+    }
+}
+
 struct Schematic {
     rooms: HashMap<char, Room>,
     cache: Cache,
@@ -120,11 +137,15 @@ impl Schematic {
         Coordinate::new(coordinate.row * self.size, coordinate.col * self.size)
     }
 
-    fn get_room(&self, original_coordinate: Coordinate) -> Room {
-        // Start with 0,0 and expand that to self.size^(self.depth - row - 1), self.size^(self.depth - col - 1)
-        // If both the row and the col of "original_coordinate" are lower than the expanded coordinate, that means we're at the right place.
-        // If not, increase either the row or col until we reach the right coordinate.
-        // recurse (?) and do the same thing roughly using the offset of the expanded coordinate - (self.size, self.size)?
+    fn get_room(&self, coordinate: Coordinate) -> &Room {
+        let mut room = &self.rooms[&'T'];
+        for level in (1..=self.depth).rev() {
+            let scale = self.size.pow(level as u32);
+            let row = coordinate.row / scale % self.size;
+            let col = coordinate.col / scale % self.size;
+            room = &self.rooms[&room.recursive[row][col]];
+        }
+        room
     }
 
     fn is_wall(&mut self, coordinate: Coordinate) -> bool {
@@ -132,7 +153,7 @@ impl Schematic {
             return c == '#';
         }
         let room = self.get_room(coordinate);
-        self.cache.set(coordinate, room.clone());
+        // self.cache.set(coordinate, room.clone());
         let bounded = Coordinate::new(coordinate.row % self.size, coordinate.col % self.size);
         room.mundane[bounded.row][bounded.col] == '#'
     }
@@ -141,7 +162,7 @@ impl Schematic {
         let num_columns = self.size.pow(self.depth as u32);
         let mut priority_queue = BinaryHeap::new();
         let mut start = Coordinate::new(0, 0);
-        while priority_queue.len() < 1000 {
+        while priority_queue.len() < 1000 * self.depth {
             if !self.is_wall(start) {
                 priority_queue.push((Reverse(num_columns), Reverse(0), start));
             }
@@ -150,7 +171,13 @@ impl Schematic {
 
         let mut visited = HashSet::new();
         while let Some((_, Reverse(steps), coord)) = priority_queue.pop() {
+            if !visited.insert(coord) {
+                continue;
+            }
             visited.insert(coord);
+            if visited.len() % 10_000 == 0 {
+                println!("Visited {} nodes", visited.len());
+            }
             if coord.col == num_columns - 1 {
                 return steps;
             }
@@ -176,8 +203,8 @@ fn read_input(path: &str) -> HashMap<char, Room> {
         .iter()
         .map(|[key_line, recursive_lines, mundane_lines]| {
             let identifier: char = key_line
+                .trim()
                 .replace("Room \"", "")
-                .replace("\":", "")
                 .chars()
                 .next()
                 .expect("Bad room key");
@@ -202,7 +229,13 @@ fn read_input(path: &str) -> HashMap<char, Room> {
 }
 
 fn part_one(depth: usize, rooms: &HashMap<char, Room>) -> usize {
-    0
+    let mut schematic = Schematic {
+        rooms: rooms.clone(),
+        cache: Cache::default(),
+        size: rooms.get(&'T').unwrap().mundane.len(),
+        depth,
+    };
+    schematic.shortest_path()
 }
 
 fn main() {
@@ -217,6 +250,6 @@ mod test {
     #[test]
     fn test_part_one() {
         let rooms = read_input("example.txt");
-        assert_eq!(part_one(1, &rooms), 40);
+        assert_eq!(part_one(2, &rooms), 40);
     }
 }
