@@ -1,8 +1,9 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
+use std::ops::Sub;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
 enum Direction {
     Up,
     Down,
@@ -17,6 +18,16 @@ impl Direction {
         Direction::Right,
         Direction::Left,
     ];
+
+    fn opposite(&self) -> Direction {
+        use Direction::*;
+        match self {
+            Up => Down,
+            Down => Up,
+            Left => Right,
+            Right => Left,
+        }
+    }
 }
 
 #[derive(PartialEq, PartialOrd, Eq, Ord, Hash, Clone, Copy)]
@@ -39,19 +50,19 @@ impl Coordinate {
             Right => Coordinate::new(self.row, self.col + 1),
         }
     }
+
+    fn manhattan(&self) -> usize {
+        self.row + self.col
+    }
 }
 
-struct Range {
-    lower_bound: Coordinate,
-    upper_bound: Coordinate,
-}
-
-impl Range {
-    fn includes(&self, coordinate: Coordinate) -> bool {
-        self.lower_bound.row <= coordinate.row
-            && self.lower_bound.col <= coordinate.col
-            && self.upper_bound.row >= coordinate.row
-            && self.upper_bound.col >= coordinate.col
+impl Sub for Coordinate {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(
+            self.row.saturating_sub(rhs.row),
+            self.col.saturating_sub(rhs.col),
+        )
     }
 }
 
@@ -62,79 +73,99 @@ struct Room {
     recursive: Vec<Vec<char>>,
 }
 
-struct Cache {
-    range: Range,
-    room: Room,
-}
-
-impl Cache {
-    fn get(&self, coordinate: Coordinate) -> Option<char> {
-        if !self.range.includes(coordinate) {
-            return None;
-        }
-        let bounded = Coordinate::new(
-            coordinate.row % self.room.mundane.len(),
-            coordinate.col % self.room.mundane.len(),
-        );
-        Some(self.room.mundane[bounded.row][bounded.col])
+impl Room {
+    fn get_mundane(&self, coordinate: Coordinate) -> char {
+        self.mundane[coordinate.row][coordinate.col]
     }
 
-    fn set(&mut self, coordinate: Coordinate, room: Room) {
-        let size = self.room.mundane.len();
-        let mut upper_bound = Coordinate::new(0, 0);
-        while upper_bound.row < coordinate.row {
-            upper_bound.row *= size;
+    fn mundane_path(&self, from: Direction, to: Direction) -> usize {
+        if from == to {
+            return 0;
         }
-        while upper_bound.col < coordinate.col {
-            upper_bound.col *= size;
-        }
-        let lower_bound = Coordinate::new(upper_bound.row - size, upper_bound.col - size);
-        let range = Range {
-            lower_bound,
-            upper_bound,
+
+        let size = self.mundane.len();
+
+        let start = match from {
+            Direction::Up => Coordinate::new(0, size / 2),
+            Direction::Down => Coordinate::new(size - 1, size / 2),
+            Direction::Left => Coordinate::new(size / 2, 0),
+            Direction::Right => Coordinate::new(size / 2, size - 1),
         };
-        self.range = range;
-        self.room = room;
-    }
-}
 
-impl Default for Cache {
-    fn default() -> Self {
-        Self {
-            range: Range {
-                lower_bound: Coordinate::new(1, 1),
-                upper_bound: Coordinate { row: 0, col: 0 },
-            },
-            room: Room {
-                identifier: '?',
-                mundane: Vec::new(),
-                recursive: Vec::new(),
-            },
+        let target = match to {
+            Direction::Up => Coordinate::new(0, size / 2),
+            Direction::Down => Coordinate::new(size - 1, size / 2),
+            Direction::Left => Coordinate::new(size / 2, 0),
+            Direction::Right => Coordinate::new(size / 2, size - 1),
+        };
+
+        let mut priority_queue = BinaryHeap::from([(Reverse(size), Reverse(0), start)]);
+        let mut visited = HashSet::new();
+        while let Some((_, Reverse(steps), coord)) = priority_queue.pop() {
+            if !visited.insert(coord) {
+                continue;
+            }
+            visited.insert(coord);
+            if coord == target {
+                return steps;
+            }
+            for neighbor in Direction::ALL.iter().map(|d| coord.move_by(*d)) {
+                if !self.in_bounds(neighbor) {
+                    continue;
+                }
+                if self.get_mundane(neighbor) == '#' {
+                    continue;
+                }
+                let new_cost = (target - neighbor).manhattan();
+                priority_queue.push((Reverse(new_cost), Reverse(steps + 1), neighbor));
+            }
         }
+
+        0
+    }
+
+    fn in_bounds(&self, coordinate: Coordinate) -> bool {
+        coordinate.row < self.mundane.len() && coordinate.col < self.mundane.len()
     }
 }
 
 struct Schematic {
     rooms: HashMap<char, Room>,
-    cache: Cache,
+    cost: Vec<HashMap<(char, Direction, Direction), usize>>,
     size: usize,
     depth: usize,
 }
 
 impl Schematic {
-    fn recursive_coordinate(&self, expanded_coordinate: Coordinate) -> Coordinate {
-        let mut original_coordinate = expanded_coordinate;
-        for _ in 0..self.depth {
-            original_coordinate = Coordinate::new(
-                original_coordinate.row / self.size,
-                original_coordinate.col / self.size,
-            );
-        }
-        original_coordinate
-    }
+    fn new(rooms: HashMap<char, Room>, depth: usize) -> Self {
+        let size = rooms
+            .iter()
+            .next()
+            .expect("Empty schematic not allowed")
+            .1
+            .mundane
+            .len();
 
-    fn expand_coordinate(&self, coordinate: Coordinate) -> Coordinate {
-        Coordinate::new(coordinate.row * self.size, coordinate.col * self.size)
+        let mut initial_cost = HashMap::new();
+
+        rooms.iter().for_each(|(id, room)| {
+            for from_dir in Direction::ALL {
+                for to_dir in Direction::ALL {
+                    if from_dir == to_dir {
+                        continue;
+                    }
+                    initial_cost
+                        .insert((*id, from_dir, to_dir), room.mundane_path(from_dir, to_dir));
+                }
+            }
+        });
+
+        Self {
+            size,
+            depth,
+            rooms,
+            cost: Vec::from([initial_cost]),
+        }
     }
 
     fn get_room(&self, coordinate: Coordinate) -> &Room {
@@ -148,49 +179,85 @@ impl Schematic {
         room
     }
 
-    fn is_wall(&mut self, coordinate: Coordinate) -> bool {
-        if let Some(c) = self.cache.get(coordinate) {
-            return c == '#';
+    fn compute_costs(&mut self, depth: usize) {
+        for i in 1..depth {
+            let mut new_costs = HashMap::new();
+            for (room_id, _) in self.rooms.iter() {
+                for from in Direction::ALL {
+                    for to in Direction::ALL {
+                        new_costs.insert((*room_id, from, to), self.shortest_path(from, to, i));
+                    }
+                }
+            }
+            self.cost.push(new_costs);
         }
-        let room = self.get_room(coordinate);
-        // self.cache.set(coordinate, room.clone());
-        let bounded = Coordinate::new(coordinate.row % self.size, coordinate.col % self.size);
-        room.mundane[bounded.row][bounded.col] == '#'
     }
 
-    fn shortest_path(&mut self) -> usize {
-        let num_columns = self.size.pow(self.depth as u32);
-        let mut priority_queue = BinaryHeap::new();
-        let mut start = Coordinate::new(0, 0);
-        while priority_queue.len() < 1000 * self.depth {
-            if !self.is_wall(start) {
-                priority_queue.push((Reverse(num_columns), Reverse(0), start));
-            }
-            start = Coordinate::new(start.row + 1, start.col);
+    fn shortest_path(&self, from: Direction, to: Direction, depth: usize) -> usize {
+        if self.cost.len() < depth {
+            panic!("Cost must be iteratively filled over time")
         }
 
+        let size = self.size;
+
+        let start = match from {
+            Direction::Up => Coordinate::new(0, size / 2),
+            Direction::Down => Coordinate::new(size - 1, size / 2),
+            Direction::Left => Coordinate::new(size / 2, 0),
+            Direction::Right => Coordinate::new(size / 2, size - 1),
+        };
+
+        let target = match to {
+            Direction::Up => Coordinate::new(0, size / 2),
+            Direction::Down => Coordinate::new(size - 1, size / 2),
+            Direction::Left => Coordinate::new(size / 2, 0),
+            Direction::Right => Coordinate::new(size / 2, size - 1),
+        };
+
+        let mut priority_queue =
+            BinaryHeap::from([(Reverse(size), Reverse(0), from.opposite(), start)]);
         let mut visited = HashSet::new();
-        while let Some((_, Reverse(steps), coord)) = priority_queue.pop() {
+        while let Some((_, Reverse(steps), traveling_dir, coord)) = priority_queue.pop() {
             if !visited.insert(coord) {
                 continue;
             }
             visited.insert(coord);
-            if visited.len() % 10_000 == 0 {
-                println!("Visited {} nodes", visited.len());
-            }
-            if coord.col == num_columns - 1 {
+            if coord == target {
                 return steps;
             }
-            for neighbor in Direction::ALL.iter().map(|d| coord.move_by(*d)) {
-                if self.is_wall(neighbor) {
+            let current_room = self.get_room(coord);
+            for (dir, neighbor) in Direction::ALL.iter().map(|d| (*d, coord.move_by(*d))) {
+                if !self.in_bounds(neighbor) {
                     continue;
                 }
-                let new_cost = num_columns - neighbor.col + steps + 1;
-                priority_queue.push((Reverse(new_cost), Reverse(steps + 1), neighbor));
+                if traveling_dir.opposite() == dir {
+                    continue;
+                }
+                let travel_cost = 1 + self.get_cost(
+                    current_room.identifier,
+                    traveling_dir.opposite(),
+                    dir,
+                    depth - 1,
+                );
+                let new_cost = (target - neighbor).manhattan() + steps + travel_cost + 1;
+                priority_queue.push((
+                    Reverse(new_cost),
+                    Reverse(steps + travel_cost + 1),
+                    dir,
+                    neighbor,
+                ));
             }
         }
 
         0
+    }
+
+    fn in_bounds(&self, coordinate: Coordinate) -> bool {
+        coordinate.row < self.size && coordinate.col < self.size
+    }
+
+    fn get_cost(&self, room_id: char, from: Direction, to: Direction, depth: usize) -> usize {
+        self.cost[depth][&(room_id, from, to)]
     }
 }
 
@@ -229,13 +296,9 @@ fn read_input(path: &str) -> HashMap<char, Room> {
 }
 
 fn part_one(depth: usize, rooms: &HashMap<char, Room>) -> usize {
-    let mut schematic = Schematic {
-        rooms: rooms.clone(),
-        cache: Cache::default(),
-        size: rooms.get(&'T').unwrap().mundane.len(),
-        depth,
-    };
-    schematic.shortest_path()
+    let mut schematic = Schematic::new(rooms.clone(), depth);
+    schematic.compute_costs(schematic.depth);
+    schematic.shortest_path(Direction::Left, Direction::Right, schematic.depth)
 }
 
 fn main() {
