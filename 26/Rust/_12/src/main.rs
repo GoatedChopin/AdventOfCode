@@ -78,9 +78,9 @@ impl Room {
         self.mundane[coordinate.row][coordinate.col]
     }
 
-    fn mundane_path(&self, from: Direction, to: Direction) -> usize {
+    fn mundane_path(&self, from: Direction, to: Direction) -> Option<usize> {
         if from == to {
-            return 0;
+            return Some(0);
         }
 
         let size = self.mundane.len();
@@ -107,7 +107,7 @@ impl Room {
             }
             visited.insert(coord);
             if coord == target {
-                return steps;
+                return Some(steps);
             }
             for neighbor in Direction::ALL.iter().map(|d| coord.move_by(*d)) {
                 if !self.in_bounds(neighbor) {
@@ -117,11 +117,11 @@ impl Room {
                     continue;
                 }
                 let new_cost = (target - neighbor).manhattan();
-                priority_queue.push((Reverse(new_cost), Reverse(steps + 1), neighbor));
+                priority_queue.push((Reverse(steps + new_cost + 1), Reverse(steps + 1), neighbor));
             }
         }
 
-        0
+        None
     }
 
     fn in_bounds(&self, coordinate: Coordinate) -> bool {
@@ -154,8 +154,10 @@ impl Schematic {
                     if from_dir == to_dir {
                         continue;
                     }
-                    initial_cost
-                        .insert((*id, from_dir, to_dir), room.mundane_path(from_dir, to_dir));
+                    let Some(cost) = room.mundane_path(from_dir, to_dir) else {
+                        continue;
+                    };
+                    initial_cost.insert((*id, from_dir, to_dir), cost);
                 }
             }
         });
@@ -168,24 +170,16 @@ impl Schematic {
         }
     }
 
-    fn get_room(&self, coordinate: Coordinate) -> &Room {
-        let mut room = &self.rooms[&'T'];
-        for level in (1..=self.depth).rev() {
-            let scale = self.size.pow(level as u32);
-            let row = coordinate.row / scale % self.size;
-            let col = coordinate.col / scale % self.size;
-            room = &self.rooms[&room.recursive[row][col]];
-        }
-        room
-    }
-
     fn compute_costs(&mut self, depth: usize) {
         for i in 1..depth {
             let mut new_costs = HashMap::new();
             for (room_id, _) in self.rooms.iter() {
                 for from in Direction::ALL {
                     for to in Direction::ALL {
-                        new_costs.insert((*room_id, from, to), self.shortest_path(from, to, i));
+                        let Some(cost) = self.shortest_path(*room_id, from, to, i) else {
+                            continue;
+                        };
+                        new_costs.insert((*room_id, from, to), cost);
                     }
                 }
             }
@@ -193,7 +187,16 @@ impl Schematic {
         }
     }
 
-    fn shortest_path(&self, from: Direction, to: Direction, depth: usize) -> usize {
+    fn shortest_path(
+        &self,
+        room_id: char,
+        from: Direction,
+        to: Direction,
+        depth: usize,
+    ) -> Option<usize> {
+        if from == to {
+            return Some(0);
+        }
         if self.cost.len() < depth {
             panic!("Cost must be iteratively filled over time")
         }
@@ -218,14 +221,17 @@ impl Schematic {
             BinaryHeap::from([(Reverse(size), Reverse(0), from.opposite(), start)]);
         let mut visited = HashSet::new();
         while let Some((_, Reverse(steps), traveling_dir, coord)) = priority_queue.pop() {
-            if !visited.insert(coord) {
+            if !visited.insert((coord, traveling_dir)) {
                 continue;
             }
-            visited.insert(coord);
+            let tile = self.rooms[&room_id].recursive[coord.row][coord.col];
             if coord == target {
-                return steps;
+                if let Some(final_leg) =
+                    self.get_cost(tile, traveling_dir.opposite(), to, depth - 1)
+                {
+                    return Some(steps + final_leg);
+                }
             }
-            let current_room = self.get_room(coord);
             for (dir, neighbor) in Direction::ALL.iter().map(|d| (*d, coord.move_by(*d))) {
                 if !self.in_bounds(neighbor) {
                     continue;
@@ -233,13 +239,12 @@ impl Schematic {
                 if traveling_dir.opposite() == dir {
                     continue;
                 }
-                let travel_cost = 1 + self.get_cost(
-                    current_room.identifier,
-                    traveling_dir.opposite(),
-                    dir,
-                    depth - 1,
-                );
-                let new_cost = (target - neighbor).manhattan() + steps + travel_cost + 1;
+                let Some(travel_cost) =
+                    self.get_cost(tile, traveling_dir.opposite(), dir, depth - 1)
+                else {
+                    continue;
+                };
+                let new_cost = (target - neighbor).manhattan() + steps + travel_cost;
                 priority_queue.push((
                     Reverse(new_cost),
                     Reverse(steps + travel_cost + 1),
@@ -249,15 +254,21 @@ impl Schematic {
             }
         }
 
-        0
+        None
     }
 
     fn in_bounds(&self, coordinate: Coordinate) -> bool {
         coordinate.row < self.size && coordinate.col < self.size
     }
 
-    fn get_cost(&self, room_id: char, from: Direction, to: Direction, depth: usize) -> usize {
-        self.cost[depth][&(room_id, from, to)]
+    fn get_cost(
+        &self,
+        room_id: char,
+        from: Direction,
+        to: Direction,
+        depth: usize,
+    ) -> Option<usize> {
+        self.cost[depth].get(&(room_id, from, to)).map(|u| *u)
     }
 }
 
@@ -296,9 +307,11 @@ fn read_input(path: &str) -> HashMap<char, Room> {
 }
 
 fn part_one(depth: usize, rooms: &HashMap<char, Room>) -> usize {
-    let mut schematic = Schematic::new(rooms.clone(), depth);
+    let mut schematic = Schematic::new(rooms.clone(), depth + 1);
     schematic.compute_costs(schematic.depth);
-    schematic.shortest_path(Direction::Left, Direction::Right, schematic.depth)
+    schematic
+        .shortest_path('T', Direction::Left, Direction::Right, schematic.depth)
+        .expect("Must be an answer")
 }
 
 fn main() {
@@ -313,6 +326,7 @@ mod test {
     #[test]
     fn test_part_one() {
         let rooms = read_input("example.txt");
-        assert_eq!(part_one(2, &rooms), 40);
+        assert_eq!(part_one(0, &rooms), 40);
+        assert_eq!(part_one(8, &rooms), 19472200);
     }
 }
